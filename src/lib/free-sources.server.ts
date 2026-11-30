@@ -10,8 +10,9 @@ export type InstantAnswer = {
   results: SearchResult[];
 };
 
-const TIMEOUT_MS = 3800;
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 BharatKhoj/1.0";
+const TIMEOUT_MS = 4500;
+// Legitimate bot User-Agent compliant with Wikimedia Foundation Bot Policy
+const UA = "BharatKhojBot/1.0 (https://bharatkhoj.in; contact@bharatkhoj.in)";
 
 async function getJson(url: string): Promise<Record<string, unknown> | null> {
   try {
@@ -47,6 +48,7 @@ const clean = (s: unknown) =>
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -92,11 +94,25 @@ const toResult = (
 // 1. FREE INSTANT ANSWER (Connected to /api/answer)
 // ==========================================
 export async function freeInstantAnswer(q: string): Promise<{ answer: string; source: string; url: string; image?: string } | null> {
+  const cleanQ = q.trim();
+  if (!cleanQ) return null;
+
   try {
-    // Tier 1: Wikipedia REST API (Direct encyclopedia summary + image)
-    const formatted = encodeURIComponent(q.trim().replace(/\s+/g, "_"));
-    const wikiRes = await getJson(`https://en.wikipedia.org/api/rest_v1/page/summary/${formatted}`);
-    if (wikiRes && typeof wikiRes["extract"] === "string" && wikiRes["extract"].length > 40) {
+    // Tier 1a: Direct Wikipedia Summary
+    const formatted = encodeURIComponent(cleanQ.replace(/\s+/g, "_"));
+    let wikiRes = await getJson(`https://en.wikipedia.org/api/rest_v1/page/summary/${formatted}`);
+
+    // Tier 1b: If direct title not found (e.g. natural language question), search top matching article
+    if (!wikiRes || !wikiRes["extract"]) {
+      const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanQ)}&srlimit=1&format=json&origin=*`;
+      const searchData = await getJson(searchUrl);
+      const topTitle = (searchData?.query as { search?: Array<{ title: string }> } | undefined)?.search?.[0]?.title;
+      if (topTitle) {
+        wikiRes = await getJson(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topTitle.replace(/\s+/g, "_"))}`);
+      }
+    }
+
+    if (wikiRes && typeof wikiRes["extract"] === "string" && wikiRes["extract"].length > 30) {
       const thumb = wikiRes["thumbnail"] as { source?: string } | undefined;
       const contentUrls = wikiRes["content_urls"] as { desktop?: { page?: string } } | undefined;
       return {
@@ -108,7 +124,7 @@ export async function freeInstantAnswer(q: string): Promise<{ answer: string; so
     }
 
     // Tier 2: DuckDuckGo Instant Answer API
-    const ddg = await getJson(`https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1&no_redirect=1`);
+    const ddg = await getJson(`https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQ)}&format=json&no_html=1&skip_disambig=1&no_redirect=1`);
     const ansText = clean(ddg?.["AbstractText"]);
     const ansUrl = String(ddg?.["AbstractURL"] ?? "");
     if (ansText && ansUrl.startsWith("https://")) {
@@ -172,7 +188,7 @@ export async function getWebFallback(
 }
 
 // ==========================================
-// 3. IMAGES FALLBACK (Images Tab)
+// 3. IMAGES FALLBACK (Images Tab with Offset Pagination)
 // ==========================================
 export async function getImagesFallback(
   q: string,
