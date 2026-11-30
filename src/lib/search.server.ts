@@ -55,7 +55,10 @@ export async function searchWeb(
     };
   }
 
-  // Cache successful responses
-  cache.set(cacheKey, { expires: Date.now() + CACHE_TTL_MS, value: response });
+  // Only cache if we got actual results or an answer (never freeze empty results)
+  if (response.results.length > 0 || response.answer) {
+    cache.set(cacheKey, { expires: Date.now() + CACHE_TTL_MS, value: response });
+  }
+
   return response;
 }
